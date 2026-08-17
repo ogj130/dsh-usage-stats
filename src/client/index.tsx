@@ -6,8 +6,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { StatsSnapshot, TaskScope } from '../types.js'
-import { formatDateLabel, installLocale, useLocale } from './i18n.js'
+import type { CallRecord, CallsPage, StatsSnapshot, TaskScope } from '../types.js'
+import { formatDateLabel, installLocale, useLocale, type I18nKey } from './i18n.js'
 import { styles } from './styles.js'
 
 export const inject = ['slots', 'locale']
@@ -79,7 +79,7 @@ interface SelectOption {
   label: string
 }
 
-function SelectControl({ label, value, options, onChange }: { label: string; value: string; options: readonly SelectOption[]; onChange: (value: string) => void }): ReactNode {
+function SelectControl({ label, triggerLabel, value, options, onChange, className = '' }: { label: string; triggerLabel?: string; value: string; options: readonly SelectOption[]; onChange: (value: string) => void; className?: string }): ReactNode {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const selected = options.find(option => option.value === value) ?? options[0]
@@ -99,8 +99,8 @@ function SelectControl({ label, value, options, onChange }: { label: string; val
     const option = options[next]
     if (option !== undefined) onChange(option.value)
   }
-  return <div className="us-select" ref={root} data-open={open || undefined}>
-    <button type="button" className="us-select-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(current => !current)} onKeyDown={onKeyDown}><span>{selected?.label ?? ''}</span><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3 3.5-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
+  return <div className={`us-select ${className}`.trim()} ref={root} data-open={open || undefined}>
+    <button type="button" className="us-select-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(current => !current)} onKeyDown={onKeyDown}><span>{triggerLabel ?? selected?.label ?? ''}</span><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3 3.5-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
     {open && <div className="us-select-menu" role="listbox" aria-label={label}>{options.map(option => <button type="button" role="option" aria-selected={option.value === value} key={option.value} onClick={() => { onChange(option.value); setOpen(false) }}>{option.label}</button>)}</div>}
   </div>
 }
@@ -160,6 +160,139 @@ function Breakdown({ snapshot }: { snapshot: StatsSnapshot }): ReactNode {
   return <section className="us-panel"><div className="us-panel-head"><span className="us-panel-title">{t('tokenComposition')}</span></div><div className="us-breakdown">{rows.map(([label,value]) => <div className="us-break-item" key={label}><span>{label}</span><strong>{compact(value, numberLocale)}</strong></div>)}</div></section>
 }
 
+function formatCallTime(value: number): string {
+  const d = new Date(value)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function formatCallTokens(n: number, numberLocale: string): string {
+  if (n < 1_000) return `${n} token`
+  return `${new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 1 }).format(n / 1_000)}k token`
+}
+
+function formatExactTokens(n: number, numberLocale: string): string {
+  return `${new Intl.NumberFormat(numberLocale).format(n)} tokens`
+}
+
+function formatExactTime(value: number, numberLocale: string): string {
+  return new Intl.DateTimeFormat(numberLocale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(value)
+}
+
+function formatCallDuration(ms: number | null, t: (key: I18nKey) => string): string {
+  if (ms === null || ms === undefined) return '—'
+  if (ms < 1_000) return t('durationSubSecond')
+  const s = ms / 1_000
+  if (s < 60) return `${Math.round(s * 10) / 10}s`
+  const m = Math.floor(s / 60)
+  return `${m}m${Math.round(s % 60)}s`
+}
+
+function callCachePercent(tokens: CallRecord['tokens'], t: (key: I18nKey, vars?: Record<string, string | number>) => string): string {
+  const denominator = tokens.input + tokens.cacheRead + tokens.cacheWrite
+  return denominator === 0 ? '—' : t('cacheRate', { percent: Math.round(tokens.cacheRead / denominator * 100) })
+}
+
+function formatEffort(value: string | null, t: (key: I18nKey) => string): string {
+  if (value === null || value === '') return t('notRecorded')
+  const labels: Partial<Record<string, I18nKey>> = { max: 'effortMax', high: 'effortHigh', medium: 'effortMedium', low: 'effortLow' }
+  const key = labels[value.toLowerCase()]
+  return key === undefined ? value : t(key)
+}
+
+const PAGE_SIZE_OPTIONS = [5, 10, 20, 50]
+const PAGE_SIZE_STORAGE_KEY = 'dsh-usage-stats:calls-page-size'
+const MAX_RECORD_OPTIONS = [100, 500, 1_000, 2_000, 5_000, 10_000]
+const MAX_RECORD_STORAGE_KEY = 'dsh-usage-stats:calls-max-records'
+
+function initialPageSize(): number {
+  if (typeof window === 'undefined') return 20
+  try {
+    const saved = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY))
+    return PAGE_SIZE_OPTIONS.includes(saved) ? saved : 20
+  } catch {
+    return 20
+  }
+}
+
+function initialMaxRecords(): number {
+  if (typeof window === 'undefined') return 1_000
+  try {
+    const saved = Number(window.localStorage.getItem(MAX_RECORD_STORAGE_KEY))
+    return MAX_RECORD_OPTIONS.includes(saved) ? saved : 1_000
+  } catch {
+    return 1_000
+  }
+}
+
+function CallsPanel({ snapshot, scope, workspace, days }: { snapshot: StatsSnapshot; scope: TaskScope; workspace: string; days: number }): ReactNode {
+  const { t, numberLocale } = useLocale()
+  const [page, setPage] = useState(1)
+  const [model, setModel] = useState('')
+  const [provider, setProvider] = useState('')
+  const [minInput, setMinInput] = useState('')
+  const [minOutput, setMinOutput] = useState('')
+  const [debouncedMinInput, setDebouncedMinInput] = useState('')
+  const [debouncedMinOutput, setDebouncedMinOutput] = useState('')
+  const [pageSize, setPageSize] = useState(initialPageSize)
+  const [maxRecords, setMaxRecords] = useState(initialMaxRecords)
+  const [data, setData] = useState<CallsPage | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const range = useMemo(() => ({ from: localDate(-(days - 1)), to: localDate() }), [days])
+  const query = useMemo(() => {
+    const params = new URLSearchParams({ ...range, scope, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', page: String(page), pageSize: String(pageSize), maxRecords: String(maxRecords) })
+    if (workspace) params.set('workspace', workspace)
+    if (model) params.set('model', model)
+    if (provider) params.set('provider', provider)
+    if (debouncedMinInput !== '') params.set('minInputTokens', debouncedMinInput)
+    if (debouncedMinOutput !== '') params.set('minOutputTokens', debouncedMinOutput)
+    return params
+  }, [range, scope, workspace, page, pageSize, maxRecords, model, provider, debouncedMinInput, debouncedMinOutput])
+  useEffect(() => { setPage(1) }, [scope, workspace, days])
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setDebouncedMinInput(minInput); setDebouncedMinOutput(minOutput) }, 250)
+    return () => { window.clearTimeout(timer) }
+  }, [minInput, minOutput])
+  useEffect(() => {
+    try { window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(pageSize)) } catch { /* Storage may be disabled. */ }
+  }, [pageSize])
+  useEffect(() => {
+    try { window.localStorage.setItem(MAX_RECORD_STORAGE_KEY, String(maxRecords)) } catch { /* Storage may be disabled. */ }
+  }, [maxRecords])
+  useEffect(() => {
+    const abort = new AbortController()
+    setError(null)
+    fetch(`/usage-stats/v1/calls?${query}`, { signal: abort.signal, headers: { accept: 'application/json' } })
+      .then(async response => { if (!response.ok) throw new Error((await response.json() as { error?: string }).error ?? `HTTP ${response.status}`); return response.json() as Promise<CallsPage> })
+      .then(setData).catch((reason: unknown) => { if ((reason as { name?: string }).name !== 'AbortError') setError(reason instanceof Error ? reason.message : String(reason)) })
+    return () => { abort.abort() }
+  }, [query])
+  const modelOptions = useMemo(() => ['', ...new Set((snapshot.models ?? []).map(item => item.model))], [snapshot.models])
+  const providerOptions = useMemo(() => ['', ...new Set((snapshot.models ?? []).map(item => item.provider))], [snapshot.models])
+  const hasFilters = model !== '' || provider !== '' || minInput !== '' || minOutput !== ''
+  const clearFilters = (): void => {
+    setModel(''); setProvider(''); setMinInput(''); setMinOutput(''); setDebouncedMinInput(''); setDebouncedMinOutput(''); setPage(1)
+  }
+  const content: ReactNode = error ? <div className="us-state"><div><p>{t('callsLoadError')}</p><small>{error}</small></div></div>
+    : data === null ? <div className="us-state"><div><div className="us-spinner" />{t('callsLoading')}</div></div>
+    : !data.indexReady ? <div className="us-state">{t('callsIndexing')}</div>
+    : data.items.length === 0 ? <div className="us-state">{t('callsEmpty')}</div>
+    : <div className="us-calls-wrap"><table className="us-calls-table" aria-label={t('callsTitle')}><colgroup><col className="us-col-time" /><col className="us-col-duration" /><col className="us-col-token" /><col className="us-col-token" /><col className="us-col-cache" /><col className="us-col-model" /><col className="us-col-effort" /></colgroup><thead><tr><th>{t('colTime')}</th><th className="us-number">{t('colDuration')}</th><th className="us-number">{t('colInput')}</th><th className="us-number">{t('colOutput')}</th><th className="us-number">{t('colCacheRate')}</th><th>{t('colModel')}</th><th className="us-center">{t('colEffort')}</th></tr></thead><tbody>{data.items.map(item => <tr key={item.key}><td className="us-calls-time" title={formatExactTime(item.time, numberLocale)}>{formatCallTime(item.time)}</td><td className="us-number">{formatCallDuration(item.durationMs, t)}</td><td className="us-number" title={formatExactTokens(item.tokens.input, numberLocale)}>{formatCallTokens(item.tokens.input, numberLocale)}</td><td className="us-number" title={formatExactTokens(item.tokens.output, numberLocale)}>{formatCallTokens(item.tokens.output, numberLocale)}</td><td className="us-number">{callCachePercent(item.tokens, t)}</td><td className="us-calls-model" title={`${item.provider}/${item.model}`}>{item.model}</td><td className={item.effort === null ? 'us-calls-effort us-center is-empty' : 'us-calls-effort us-center'}>{formatEffort(item.effort, t)}</td></tr>)}</tbody></table><div className="us-calls-pager"><span>{t('pageInfo', { start: (page - 1) * pageSize + 1, end: Math.min(page * pageSize, data.total), total: data.total })}</span><div className="us-calls-page-buttons"><button type="button" aria-label={t('prevPage')} title={t('prevPage')} disabled={page <= 1} onClick={() => setPage(page - 1)}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m9.5 4-4 4 4 4" /></svg></button><button type="button" aria-label={t('nextPage')} title={t('nextPage')} disabled={!data.hasMore} onClick={() => setPage(page + 1)}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.5 4 4 4-4 4" /></svg></button></div></div></div>
+  return <section className="us-panel"><div className="us-panel-head"><span className="us-panel-title">{t('callsTitle')}</span><span className="us-panel-note">{t('callsNote')}</span></div><div className="us-calls-toolbar">
+    <SelectControl className="us-calls-select" label={t('colModel')} value={model} options={modelOptions.map(value => ({ value, label: value === '' ? t('allModels') : value }))} onChange={value => { setModel(value); setPage(1) }} />
+    <SelectControl className="us-calls-select" label={t('allProviders')} value={provider} options={providerOptions.map(value => ({ value, label: value === '' ? t('allProviders') : value }))} onChange={value => { setProvider(value); setPage(1) }} />
+    <label className="us-calls-number-field"><input className="us-calls-number-input" type="text" inputMode="numeric" value={minInput} aria-label={t('minInput')} placeholder={t('minInput')} onChange={event => { setMinInput(event.target.value.replace(/\D/g, '')); setPage(1) }} /><span>{t('tokenUnit')}</span></label>
+    <label className="us-calls-number-field"><input className="us-calls-number-input" type="text" inputMode="numeric" value={minOutput} aria-label={t('minOutput')} placeholder={t('minOutput')} onChange={event => { setMinOutput(event.target.value.replace(/\D/g, '')); setPage(1) }} /><span>{t('tokenUnit')}</span></label>
+    {hasFilters && <button type="button" className="us-calls-clear" onClick={clearFilters}>{t('clearFilters')}</button>}
+    <span className="us-spacer" />
+    <SelectControl className="us-calls-select us-calls-max-records" label={t('maxRecords', { size: maxRecords.toLocaleString(numberLocale) })} triggerLabel={t('maxRecords', { size: maxRecords.toLocaleString(numberLocale) })} value={String(maxRecords)} options={MAX_RECORD_OPTIONS.map(value => ({ value: String(value), label: t('recordCount', { size: value.toLocaleString(numberLocale) }) }))} onChange={value => { setMaxRecords(Number(value)); setPage(1) }} />
+    <SelectControl className="us-calls-select us-calls-page-size" label={t('perPage', { size: pageSize })} value={String(pageSize)} options={PAGE_SIZE_OPTIONS.map(value => ({ value: String(value), label: t('perPage', { size: value }) }))} onChange={value => { setPageSize(Number(value)); setPage(1) }} />
+  </div>{content}</section>
+}
+
 function Dashboard({ hide }: { hide: () => void }): ReactNode {
   const { t, numberLocale } = useLocale()
   const [days, setDays] = useState(30)
@@ -205,7 +338,7 @@ function Dashboard({ hide }: { hide: () => void }): ReactNode {
       </div>
       {error ? <div className="us-state"><div><p>{t('loadError')}</p><small>{error}</small></div></div> : snapshot === null ? <div className="us-state"><div><div className="us-spinner" />{t('loading')}</div></div> : <>
         <div className="us-cards"><Card icon="tokens" label={t('tokensUsage')} value={compact(snapshot.allTime.totals.tokens, numberLocale)} detail={t('inputOutputDetail', { input: compact(snapshot.allTime.totals.input, numberLocale), output: compact(snapshot.allTime.totals.output, numberLocale) })} /><Card icon="chat" label={t('sessions')} value={snapshot.allTime.totals.sessions} /><Card icon="message" label={t('messages')} value={snapshot.allTime.totals.messages} /><Card icon="calendar" label={t('activeDays')} value={snapshot.allTime.totals.activeDays} /><Card icon="streak" label={t('streak')} value={snapshot.allTime.totals.currentStreak} />{snapshot.allTime.mostUsedModel ? <Card icon="model" label={t('mostUsedModel')} value={<span style={{ fontSize: '18px' }}>{snapshot.allTime.mostUsedModel.model}</span>} detail={`${snapshot.allTime.mostUsedModel.percent.toFixed(1)}% · ${snapshot.allTime.mostUsedModel.provider}`} /> : <Card icon="model" label={t('mostUsedModel')} value={<span style={{ fontSize: '18px' }}>{t('noData')}</span>} />}</div>
-        <Heatmap snapshot={heatmap ?? snapshot} /><DailyChart snapshot={snapshot} /><ModelUsage snapshot={snapshot} /><Breakdown snapshot={snapshot} />
+        <Heatmap snapshot={heatmap ?? snapshot} /><DailyChart snapshot={snapshot} /><ModelUsage snapshot={snapshot} /><Breakdown snapshot={snapshot} /><CallsPanel snapshot={snapshot} scope={scope} workspace={workspace} days={days} />
       </>}
     </div></main>
   </div>

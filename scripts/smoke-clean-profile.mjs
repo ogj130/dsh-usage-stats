@@ -52,7 +52,7 @@ try {
   const cachePath = join(cacheDirectory, 'index-v1.json')
   await mkdir(cacheDirectory, { recursive: true })
   await writeFile(cachePath, JSON.stringify({
-    schema: 1,
+    schema: 3,
     sessions: [{
       id: 'polluted-child', createdAt: 1, parentSession: 'parent', lastSeq: 1, indexedAt: 1,
       activities: [{
@@ -73,6 +73,10 @@ try {
   const installed = JSON.parse(await readFile(profilePath, 'utf8'))
   if (installed.dependencies?.['dsh-usage-stats'] === undefined) throw new Error('Plugin dependency was not installed')
   if (!installed.dsh?.profile?.bundles?.includes('dsh-usage-stats')) throw new Error('Bundle was not activated')
+  const installedManifest = JSON.parse(await readFile(join(dirname(profilePath), 'node_modules', 'dsh-usage-stats', 'package.json'), 'utf8'))
+  const bundledOfficialPackages = Object.keys(installedManifest.dependencies ?? {}).filter(name => name.startsWith('@deepseek-ai/'))
+  if (bundledOfficialPackages.length > 0) throw new Error(`Installed plugin has regular official dependencies: ${bundledOfficialPackages.join(', ')}`)
+  if (installedManifest.version !== '0.1.16') throw new Error(`Unexpected installed plugin version: ${installedManifest.version}`)
 
   const dump = await runNode(dshBin, ['--profile', 'web', '--dump-config'])
   if (!dump.stdout.includes('dsh-usage-stats')) throw new Error('Composed config does not contain the plugin')
@@ -111,17 +115,24 @@ try {
     throw new Error('Snapshot schema is incomplete')
   }
   if (snapshot.allTime.totals.tokens !== 0 || snapshot.allTime.totals.sessions !== 0) {
-    throw new Error('Schema-1 cache was not invalidated')
+    throw new Error('Schema-3 cache was not invalidated')
   }
   let rebuiltCache
   for (let attempt = 0; attempt < 50; attempt += 1) {
     rebuiltCache = JSON.parse(await readFile(cachePath, 'utf8'))
-    if (rebuiltCache.schema === 2) break
+    if (rebuiltCache.schema === 4) break
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  if (rebuiltCache?.schema !== 2 || !Array.isArray(rebuiltCache.sessions) || rebuiltCache.sessions.length !== 0) {
-    throw new Error('Cache was not rebuilt with schema 2')
+  if (rebuiltCache?.schema !== 4 || !Array.isArray(rebuiltCache.sessions) || rebuiltCache.sessions.length !== 0) {
+    throw new Error('Cache was not rebuilt with schema 4')
   }
+  const callsResponse = await fetch(`${url}/usage-stats/v1/calls?${query}&page=1&pageSize=50`)
+  const calls = await callsResponse.json()
+  if (!callsResponse.ok || calls.indexReady !== true || !Array.isArray(calls.items) || calls.total !== 0) {
+    throw new Error('Calls endpoint contract failed')
+  }
+  const invalidLimitResponse = await fetch(`${url}/usage-stats/v1/calls?${query}&maxRecords=10001`)
+  if (invalidLimitResponse.status !== 400) throw new Error('Calls retention-limit validation failed')
   const headResponse = await fetch(`${url}/usage-stats/v1/snapshot?${query}`, { method: 'HEAD' })
   if (!headResponse.ok || (await headResponse.text()) !== '') throw new Error('HEAD contract failed')
   const postResponse = await fetch(`${url}/usage-stats/v1/snapshot?${query}`, { method: 'POST' })
@@ -136,7 +147,7 @@ try {
   if (removed.dependencies?.['dsh-usage-stats'] !== undefined) throw new Error('Plugin dependency survived removal')
   if (removed.dsh?.profile?.bundles?.includes('dsh-usage-stats')) throw new Error('Bundle survived removal')
 
-  console.log('Clean-profile lifecycle verified: pack, install, schema-1 invalidation, compose, boot, API, export, method fence, schema-2 rebuild, remove.')
+  console.log('Clean-profile lifecycle verified: pack, install, schema-3 invalidation, compose, boot, API, calls, export, method fence, schema-4 rebuild, remove.')
 } finally {
   await stopServer()
   await rm(temporary, { recursive: true, force: true })

@@ -3,6 +3,56 @@
 All notable changes are documented here. This project follows Semantic
 Versioning while DeepSeek Harness remains in developer preview.
 
+## [0.1.16] - 2026-08-17
+
+### Added
+
+- Added a remembered call-detail retention limit, defaulting to the newest
+  1,000 records with selectable limits from 100 to 10,000.
+- Added a "Call Details" panel to the dashboard: a paginated per-call list
+  showing end-to-end response time, input/output tokens, cache hit rate, model,
+  and reasoning effort for every assistant call.
+- Added the `GET /usage-stats/v1/calls` endpoint with date, scope, workspace,
+  model, provider, input/output token-threshold, and pagination filters.
+- Collected `durationMs` (step/start → assistant/message) and `effort`
+  (request/header reasoning effort) per call, keyed per session so concurrent
+  sessions never bleed timing into each other.
+
+### Changed
+
+- Rebuild schema-2 caches as schema 3 so historical call timing and reasoning
+  effort are populated instead of remaining blank after upgrade.
+- Reused filtered, time-sorted call results across pages and debounced numeric
+  filters to avoid repeated full-history work during ordinary navigation.
+- Preserved the existing public `appendActivity(summary, event, indexedAt)`
+  signature while accepting collector state as an optional fourth argument.
+- Added responsive wrapping for the call-detail toolbar.
+- Persisted the latest request-header reasoning effort across subsequent calls,
+  rebuilt existing call indexes, matched call filters to the workspace selector,
+  remembered the selected page size (20 by default), and inherited the Harness
+  font stack throughout the dashboard.
+- Refined call details with aligned numeric columns, localized effort labels,
+  sticky headers, exact-value hints, token-suffixed filters, contextual reset,
+  and compact range pagination.
+- Balanced call-detail columns with a fixed layout and rounded inset row hover.
+- Kept row corner geometry stable while hover color fades out.
+- Unified all call-detail columns on a shared left-aligned reading edge.
+- Distributed all seven call-detail columns evenly across the available width.
+
+### Fixed
+
+- Moved `@deepseek-ai/dsh-home-paths` and `@deepseek-ai/schemastery` from
+  regular dependencies to peer dependencies, preventing plugin-private copies
+  and split module identity inside a Harness profile.
+- Added a package regression check that rejects official `@deepseek-ai/*`
+  modules in regular dependencies.
+
+Thanks to [@ogj130](https://github.com/ogj130) for the initial call-detail
+implementation in [#3](https://github.com/lanlandeli/dsh-usage-stats/pull/3),
+and [@zhu637882-stack](https://github.com/zhu637882-stack) for reporting the
+official-module duplication risk in
+[#4](https://github.com/lanlandeli/dsh-usage-stats/issues/4).
+
 ## [0.1.15] - 2026-08-15
 
 ### Added
